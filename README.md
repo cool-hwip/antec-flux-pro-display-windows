@@ -65,9 +65,15 @@ cd C:\Tools\antec-display
 
 The installer will:
 1. Verify all required files are present
-2. Install PawnIO driver if not already installed (a small signed kernel driver)
-3. Create a Scheduled Task that runs the tool as SYSTEM at every boot
-4. Start the tool immediately
+2. Check the bundled PawnIO installer's signature and expected `namazso.eu` publisher, then install the driver if needed
+3. Copy the runtime script and DLLs to protected `%ProgramFiles%\AntecDisplay`
+4. Create a Scheduled Task that runs that copy as SYSTEM at every boot
+5. Start the tool immediately
+
+The installer checks the permissions of `Program Files`, the runtime directory,
+and the copied files before registering the SYSTEM task. It stops if an
+ordinary account can modify them. Keep the extracted folder to run
+`verify.ps1` or re-run `install.ps1` after updating the source.
 
 ### 3. Verify it's working
 
@@ -110,12 +116,13 @@ The script accepts parameters:
 .\antec-display.ps1 `
     -PollSeconds 1 `                              # How often to send updates
     -LhmPath "$PSScriptRoot\lhm" `                # Path to LibreHardwareMonitor DLLs
-    -LogPath "$env:LOCALAPPDATA\AntecDisplay\antec_display.log"
+    -LogPath ".\antec_display.log"
 ```
 
+By default, the log is written beside the running script.
 To change the poll interval permanently, edit the scheduled task arguments
-(`Task Scheduler > AntecDisplay > Properties > Actions`) or just edit the
-default in `antec-display.ps1` and re-run `install.ps1`.
+(`Task Scheduler > AntecDisplay > Properties > Actions`) or edit the source
+`antec-display.ps1` and re-run `install.ps1` to refresh the protected copy.
 
 ---
 
@@ -123,7 +130,7 @@ default in `antec-display.ps1` and re-run `install.ps1`.
 
 ```powershell
 # Live log
-Get-Content "$env:LOCALAPPDATA\AntecDisplay\antec_display.log" -Tail 20 -Wait -Encoding UTF8
+Get-Content "$env:ProgramFiles\AntecDisplay\antec_display.log" -Tail 20 -Wait -Encoding UTF8
 
 # Restart the tool
 schtasks /run /tn AntecDisplay

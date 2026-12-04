@@ -8,7 +8,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$logPath = "$env:LOCALAPPDATA\AntecDisplay\antec_display.log"
+$logPath = Join-Path (Join-Path $env:ProgramFiles 'AntecDisplay') 'antec_display.log'
 
 $pass = 0
 $fail = 0

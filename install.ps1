@@ -4,8 +4,9 @@
 # Run as Administrator. Will:
 #   1. Verify all required files are present
 #   2. Install PawnIO if not already installed
-#   3. Create a Scheduled Task that runs at every boot as SYSTEM
-#   4. Start the tool immediately
+#   3. Copy runtime files to a protected Program Files directory
+#   4. Create a Scheduled Task that runs at every boot as SYSTEM
+#   5. Start the tool immediately
 # ============================================================
 
 #Requires -RunAsAdministrator
@@ -21,6 +22,39 @@ function Write-Step($msg, $color = "Cyan") {
     Write-Host "===============================================================" -ForegroundColor $color
     Write-Host "  $msg" -ForegroundColor $color
     Write-Host "===============================================================" -ForegroundColor $color
+}
+
+function Assert-ProtectedPath([string]$Path) {
+    # A SYSTEM task must not run code that an ordinary user can replace.
+    $trusted = @(
+        'S-1-5-18',        # SYSTEM
+        'S-1-5-32-544',    # Administrators
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' # TrustedInstaller
+    )
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing reparse point in runtime path: $Path"
+    }
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin $trusted) {
+        throw "Runtime path has an untrusted owner ($owner): $Path"
+    }
+    $rights = [Security.AccessControl.FileSystemRights]
+    $writeMask = [int]($rights::WriteData -bor $rights::AppendData -bor
+        $rights::WriteExtendedAttributes -bor $rights::WriteAttributes -bor
+        $rights::Delete -bor $rights::DeleteSubdirectoriesAndFiles -bor
+        $rights::ChangePermissions -bor $rights::TakeOwnership) -bor 0x50000000
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+            ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) {
+            continue
+        }
+        if ($rule.IdentityReference.Value -notin $trusted -and
+            ([int]$rule.FileSystemRights -band $writeMask)) {
+            throw "Runtime path is writable by $($rule.IdentityReference.Value): $Path"
+        }
+    }
 }
 
 # === Pre-flight checks ===
@@ -39,6 +73,17 @@ foreach ($f in $requiredFiles) {
     }
 }
 Write-Host "[OK] All required files found" -ForegroundColor Green
+
+$runtimeDir = Join-Path $env:ProgramFiles 'AntecDisplay'
+$runtimeLhmDir = Join-Path $runtimeDir 'lhm'
+Assert-ProtectedPath $env:ProgramFiles
+if (Test-Path -LiteralPath $runtimeDir) {
+    Assert-ProtectedPath $runtimeDir
+    Get-ChildItem -LiteralPath $runtimeDir -Recurse -Force | ForEach-Object {
+        Assert-ProtectedPath $_.FullName
+    }
+}
+Write-Host "[OK] Program Files runtime path has protected permissions" -ForegroundColor Green
 
 # Check display device is connected
 $displayDev = Get-PnpDevice -InstanceId "*VID_2022*PID_0522*" -Status OK -ErrorAction SilentlyContinue
@@ -61,6 +106,16 @@ if ($pawnSvc) {
 } else {
     $setup = "$InstallDir\PawnIO_setup.exe"
     if (Test-Path $setup) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $setup
+        $publisher = if ($signature.SignerCertificate) {
+            $signature.SignerCertificate.GetNameInfo(
+                [Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+        }
+        if ($signature.Status -ne 'Valid' -or $publisher -ne 'namazso.eu' -or
+            $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=namazso(,|$)') {
+            Write-Host "[FAIL] PawnIO installer must be validly signed by namazso.eu (namazso): $setup" -ForegroundColor Red
+            exit 1
+        }
         Write-Host "Launching PawnIO installer - click 'Install' / 'Next' to continue" -ForegroundColor Yellow
         $proc = Start-Process -FilePath $setup -Wait -PassThru
         Start-Sleep 3
@@ -77,8 +132,34 @@ if ($pawnSvc) {
     }
 }
 
+# === Protected runtime ===
+# The task runs as SYSTEM, so its script and DLLs must not live in a
+# user-writable extraction folder.
+Write-Step "2. Copy files to protected runtime"
+$sourceDir = (Resolve-Path -LiteralPath $InstallDir).ProviderPath
+$existingTask = Get-ScheduledTask -TaskName 'AntecDisplay' -ErrorAction SilentlyContinue
+if ($existingTask -and $existingTask.State -eq 'Running') {
+    Stop-ScheduledTask -TaskName 'AntecDisplay' -ErrorAction Stop
+    Start-Sleep -Seconds 2
+}
+New-Item -ItemType Directory -Path $runtimeLhmDir -Force | Out-Null
+Assert-ProtectedPath $runtimeDir
+Assert-ProtectedPath $runtimeLhmDir
+if (-not [string]::Equals($sourceDir, $runtimeDir, [StringComparison]::OrdinalIgnoreCase)) {
+    Copy-Item -LiteralPath (Join-Path $sourceDir 'antec-display.ps1') -Destination $runtimeDir -Force
+    Get-ChildItem -LiteralPath (Join-Path $sourceDir 'lhm') -Force |
+        Copy-Item -Destination $runtimeLhmDir -Recurse -Force
+}
+Get-ChildItem -LiteralPath $runtimeDir -Recurse -Force | ForEach-Object {
+    Assert-ProtectedPath $_.FullName
+}
+Write-Host "[OK] Runtime files copied to $runtimeDir" -ForegroundColor Green
+
 # === Scheduled Task ===
-Write-Step "2. Create Scheduled Task"
+Write-Step "3. Create Scheduled Task"
+$runtimeScript = [System.Security.SecurityElement]::Escape((Join-Path $runtimeDir 'antec-display.ps1'))
+$powershellExe = [System.Security.SecurityElement]::Escape(
+    (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'))
 
 $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
@@ -117,33 +198,27 @@ $xml = @"
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>powershell.exe</Command>
-      <Arguments>-NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$InstallDir\antec-display.ps1"</Arguments>
+      <Command>$powershellExe</Command>
+      <Arguments>-NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$runtimeScript"</Arguments>
     </Exec>
   </Actions>
 </Task>
 "@
 
-$xmlPath = "$env:TEMP\antec_task.xml"
-[System.IO.File]::WriteAllText($xmlPath, $xml, [System.Text.Encoding]::Unicode)
-
-schtasks /delete /tn "AntecDisplay" /f 2>$null | Out-Null
-$result = schtasks /create /tn "AntecDisplay" /xml $xmlPath /f 2>&1
-Remove-Item $xmlPath -Force -ErrorAction SilentlyContinue
-
-if ($LASTEXITCODE -eq 0) {
+try {
+    Register-ScheduledTask -TaskName 'AntecDisplay' -Xml $xml -Force -ErrorAction Stop | Out-Null
     Write-Host "[OK] Scheduled task 'AntecDisplay' created" -ForegroundColor Green
-} else {
-    Write-Host "[FAIL] Could not create scheduled task: $result" -ForegroundColor Red
+} catch {
+    Write-Host "[FAIL] Could not create scheduled task: $_" -ForegroundColor Red
     exit 1
 }
 
 # === Start now ===
-Write-Step "3. Starting tool"
+Write-Step "4. Starting tool"
 schtasks /run /tn "AntecDisplay" | Out-Null
 Start-Sleep 8
 
-$logPath = "$env:LOCALAPPDATA\AntecDisplay\antec_display.log"
+$logPath = Join-Path $runtimeDir 'antec_display.log'
 if (Test-Path $logPath) {
     Write-Host "[OK] Tool is running - last log entries:" -ForegroundColor Green
     Get-Content $logPath -Tail 5 -Encoding UTF8 | ForEach-Object {

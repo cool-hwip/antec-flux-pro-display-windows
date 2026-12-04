@@ -126,7 +126,7 @@ schtasks /end /tn AntecDisplay
 Start-Sleep 2
 schtasks /run /tn AntecDisplay
 Start-Sleep 5
-Get-Content "$env:LOCALAPPDATA\AntecDisplay\antec_display.log" -Tail 5 -Encoding UTF8
+Get-Content "$env:ProgramFiles\AntecDisplay\antec_display.log" -Tail 5 -Encoding UTF8
 ```
 
 **CPU temperature stuck at N/A:**
@@ -155,6 +155,6 @@ Open a GitHub issue if:
 
 When filing, include:
 1. Output of `verify.ps1`
-2. Last 50 lines of log: `Get-Content "$env:LOCALAPPDATA\AntecDisplay\antec_display.log" -Tail 50 -Encoding UTF8`
+2. Last 50 lines of log: `Get-Content "$env:ProgramFiles\AntecDisplay\antec_display.log" -Tail 50 -Encoding UTF8`
 3. Your CPU model and motherboard
 4. Windows version: `winver`

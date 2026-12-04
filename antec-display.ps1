@@ -12,7 +12,7 @@
 param(
     [int]$PollSeconds = 1,
     [string]$LhmPath = "$PSScriptRoot\lhm",
-    [string]$LogPath = "$env:LOCALAPPDATA\AntecDisplay\antec_display.log",
+    [string]$LogPath = "$PSScriptRoot\antec_display.log",
     [switch]$ShowSensors
 )
 

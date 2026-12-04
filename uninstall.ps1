@@ -7,6 +7,8 @@
 
 Write-Host ""
 Write-Host "Uninstalling Antec Display tool..." -ForegroundColor Cyan
+$runtimeDir = Join-Path $env:ProgramFiles 'AntecDisplay'
+$runtimeScriptPattern = [regex]::Escape((Join-Path $runtimeDir 'antec-display.ps1'))
 
 # Stop and remove scheduled task
 $task = Get-ScheduledTask -TaskName "AntecDisplay" -ErrorAction SilentlyContinue
@@ -20,17 +22,16 @@ if ($task) {
 
 # Kill any running instances
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
-    if ($_.CommandLine -like "*antec-display.ps1*") {
+    if ($_.CommandLine -match $runtimeScriptPattern) {
         Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
         Write-Host "[OK] Killed running instance PID $($_.ProcessId)" -ForegroundColor Green
     }
 }
 
-# Optional: remove logs
-$logDir = "$env:LOCALAPPDATA\AntecDisplay"
-if (Test-Path $logDir) {
-    Remove-Item $logDir -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Host "[OK] Removed log directory $logDir" -ForegroundColor Green
+# Remove the protected runtime and its log
+if (Test-Path -LiteralPath $runtimeDir) {
+    Remove-Item -LiteralPath $runtimeDir -Recurse -Force
+    Write-Host "[OK] Removed runtime directory $runtimeDir" -ForegroundColor Green
 }
 
 Write-Host ""

@@ -8,7 +8,9 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$logPath = Join-Path (Join-Path $env:ProgramFiles 'AntecDisplay') 'antec_display.log'
+$runtimeDir = Join-Path $env:ProgramFiles 'AntecDisplay'
+$runtimeScript = Join-Path $runtimeDir 'antec-display.ps1'
+$logPath = Join-Path $runtimeDir 'antec_display.log'
 
 $pass = 0
 $fail = 0
@@ -82,6 +84,15 @@ Test-Item -Name "HidSharp library" `
     -FailMessage "HidSharp.dll missing" `
     -FailFix "Re-extract release archive"
 
+Test-Item -Name "Protected runtime files present" `
+    -Test {
+        (Test-Path -LiteralPath $runtimeScript) -and
+        (Test-Path -LiteralPath (Join-Path $runtimeDir 'lhm\LibreHardwareMonitorLib.dll')) -and
+        (Test-Path -LiteralPath (Join-Path $runtimeDir 'lhm\HidSharp.dll'))
+    } `
+    -FailMessage "Installed script or DLLs are missing from Program Files" `
+    -FailFix "Re-run install.ps1 as administrator"
+
 Test-Item -Name "PawnIO installer present" `
     -Test { Test-Path "$InstallDir\PawnIO_setup.exe" } `
     -FailMessage "PawnIO_setup.exe missing (only needed for reinstall)" `
@@ -130,6 +141,17 @@ if ($isAdmin) {
             -Test { $task.State -eq "Ready" -or $task.State -eq "Running" } `
             -FailMessage "Task is disabled" `
             -FailFix "Enable-ScheduledTask -TaskName AntecDisplay"
+
+        Test-Item -Name "Task uses protected runtime" `
+            -Test {
+                $action = @($task.Actions)[0]
+                $expectedExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                @($task.Actions).Count -eq 1 -and
+                    [string]::Equals($action.Execute, $expectedExe, [StringComparison]::OrdinalIgnoreCase) -and
+                    $action.Arguments -match ('(?i)(?:^|\s)-File\s+"?' + [regex]::Escape($runtimeScript) + '"?\s*$')
+            } `
+            -FailMessage "Task action does not run the protected script" `
+            -FailFix "Re-run install.ps1 as administrator"
     }
 } else {
     Write-Host "  [INFO] Not running as admin - cannot directly check SYSTEM tasks" -ForegroundColor Gray
@@ -186,9 +208,15 @@ Write-Host ""
 Write-Host "## FUNCTIONAL ##" -ForegroundColor Yellow
 
 if (Test-Path $logPath) {
-    $lastTwo = Get-Content $logPath -Tail 2 -Encoding UTF8
-    $hasCpu = $lastTwo -match "CPU=\d+\.?\d*C"
-    $hasGpu = $lastTwo -match "GPU=\d+\.?\d*C"
+    $latestTemps = Get-Content $logPath -Tail 50 -Encoding UTF8 |
+        Where-Object { $_ -match 'CPU=.*GPU=' } | Select-Object -Last 1
+    $tempTime = $null
+    if ($latestTemps -match '^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})') {
+        try { $tempTime = [DateTime]::ParseExact($matches[1], "yyyy-MM-dd HH:mm:ss", $null) } catch {}
+    }
+    $freshTemps = $tempTime -and ((Get-Date) - $tempTime).TotalMinutes -lt 2
+    $hasCpu = $freshTemps -and ($latestTemps -match "CPU=\d+\.?\d*C")
+    $hasGpu = $freshTemps -and ($latestTemps -match "GPU=\d+\.?\d*C")
 
     Test-Item -Name "CPU temperature being read" `
         -Test { $hasCpu } `

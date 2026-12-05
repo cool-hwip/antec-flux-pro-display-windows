@@ -57,6 +57,16 @@ function Assert-ProtectedPath([string]$Path) {
     }
 }
 
+function Assert-ProtectedPathTree([string]$Path) {
+    Assert-ProtectedPath $Path
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.PSIsContainer) {
+        foreach ($child in Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop) {
+            Assert-ProtectedPathTree $child.FullName
+        }
+    }
+}
+
 # === Pre-flight checks ===
 Write-Step "0. Pre-flight checks"
 
@@ -78,10 +88,7 @@ $runtimeDir = Join-Path $env:ProgramFiles 'AntecDisplay'
 $runtimeLhmDir = Join-Path $runtimeDir 'lhm'
 Assert-ProtectedPath $env:ProgramFiles
 if (Test-Path -LiteralPath $runtimeDir) {
-    Assert-ProtectedPath $runtimeDir
-    Get-ChildItem -LiteralPath $runtimeDir -Recurse -Force | ForEach-Object {
-        Assert-ProtectedPath $_.FullName
-    }
+    Assert-ProtectedPathTree $runtimeDir
 }
 Write-Host "[OK] Program Files runtime path has protected permissions" -ForegroundColor Green
 
@@ -150,9 +157,7 @@ if (-not [string]::Equals($sourceDir, $runtimeDir, [StringComparison]::OrdinalIg
     Get-ChildItem -LiteralPath (Join-Path $sourceDir 'lhm') -Force |
         Copy-Item -Destination $runtimeLhmDir -Recurse -Force
 }
-Get-ChildItem -LiteralPath $runtimeDir -Recurse -Force | ForEach-Object {
-    Assert-ProtectedPath $_.FullName
-}
+Assert-ProtectedPathTree $runtimeDir
 Write-Host "[OK] Runtime files copied to $runtimeDir" -ForegroundColor Green
 
 # === Scheduled Task ===
@@ -215,17 +220,23 @@ try {
 
 # === Start now ===
 Write-Step "4. Starting tool"
+$startRequestedAt = Get-Date
 schtasks /run /tn "AntecDisplay" | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[FAIL] Could not start scheduled task 'AntecDisplay'" -ForegroundColor Red
+    exit 1
+}
 Start-Sleep 8
 
 $logPath = Join-Path $runtimeDir 'antec_display.log'
-if (Test-Path $logPath) {
+if ((Test-Path -LiteralPath $logPath) -and
+    (Get-Item -LiteralPath $logPath).LastWriteTime -ge $startRequestedAt) {
     Write-Host "[OK] Tool is running - last log entries:" -ForegroundColor Green
     Get-Content $logPath -Tail 5 -Encoding UTF8 | ForEach-Object {
         Write-Host "    $_" -ForegroundColor Gray
     }
 } else {
-    Write-Host "[WARN] Log not created yet - check status manually with verify.ps1" -ForegroundColor Yellow
+    Write-Host "[WARN] Log has not updated since task start - check status with verify.ps1" -ForegroundColor Yellow
 }
 
 Write-Step "Installation complete!" "Green"

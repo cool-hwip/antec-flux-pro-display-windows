@@ -10,6 +10,26 @@ Write-Host "Uninstalling Antec Display tool..." -ForegroundColor Cyan
 $runtimeDir = Join-Path $env:ProgramFiles 'AntecDisplay'
 $runtimeScriptPattern = [regex]::Escape((Join-Path $runtimeDir 'antec-display.ps1'))
 
+function Assert-NoReparsePoint([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing to remove a redirected runtime path: $Path"
+    }
+    if ($item.PSIsContainer) {
+        foreach ($child in Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop) {
+            Assert-NoReparsePoint $child.FullName
+        }
+    }
+}
+
+if (Test-Path -LiteralPath $runtimeDir) {
+    $programFiles = Get-Item -LiteralPath $env:ProgramFiles -Force -ErrorAction Stop
+    if ($programFiles.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing redirected Program Files path: $env:ProgramFiles"
+    }
+    Assert-NoReparsePoint $runtimeDir
+}
+
 # Stop and remove scheduled task
 $task = Get-ScheduledTask -TaskName "AntecDisplay" -ErrorAction SilentlyContinue
 if ($task) {

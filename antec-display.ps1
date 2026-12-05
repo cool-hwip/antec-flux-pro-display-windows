@@ -63,8 +63,8 @@ try {
     $computer = New-Object LibreHardwareMonitor.Hardware.Computer
     $computer.IsCpuEnabled = $true
     $computer.IsGpuEnabled = $true
-    $computer.IsMotherboardEnabled = $true
-    $computer.IsMemoryEnabled = $true
+    $computer.IsMotherboardEnabled = $false
+    $computer.IsMemoryEnabled = $false
     $computer.IsStorageEnabled = $false
     $computer.IsNetworkEnabled = $false
     $computer.IsControllerEnabled = $false
